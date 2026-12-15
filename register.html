@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Register | DosePlan</title>
+    <link rel="stylesheet" href="style.css">
+    <script defer src="auth.js"></script>
+</head>
+
+<body class="auth-page">
+
+    <div class="auth-container">
+
+        <div class="auth-heading">
+            <h1>DosePlan</h1>
+            <p>Your daily medication companion</p>
+        </div>
+
+        <h2>Create an account</h2>
+
+        <p>Enter your details to get started.</p>
+
+        <form id="registerForm" method="post">
+
+            <label for="full_name">
+                Full name
+                <input
+                    type="text"
+                    id="full_name"
+                    name="full_name"
+                    placeholder="Enter your full name"
+                    autocomplete="name"
+                    maxlength="100"
+                    required>
+            </label>
+
+            <label for="email">
+                Email address
+                <input
+                    type="email"
+                    id="email"
+                    name="email"
+                    placeholder="Enter your email"
+                    autocomplete="email"
+                    maxlength="150"
+                    required>
+            </label>
+
+            <label for="password">
+                Password
+                <input
+                    type="password"
+                    id="password"
+                    name="password"
+                    placeholder="Create a password"
+                    autocomplete="new-password"
+                    minlength="15"
+                    maxlength="128"
+                    required>
+            </label>
+
+            <p class="password-hint">
+                Password must contain at least 15 characters.
+            </p>
+
+            <label for="confirmPassword">
+                Confirm password
+                <input
+                    type="password"
+                    id="confirmPassword"
+                    placeholder="Confirm your password"
+                    autocomplete="new-password"
+                    required>
+            </label>
+
+            <p id="registerMessage" role="alert"></p>
+
+            <button type="submit" class="primary">
+                Create account
+            </button>
+
+        </form>
+
+        <div class="auth-footer">
+            <p>Already have an account?</p>
+            <a href="login.html">Log in</a>
+        </div>
+
+    </div>
+
+</body>
+</html>

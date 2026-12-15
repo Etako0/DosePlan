@@ -1,3 +1,123 @@
+let currentUser = null;
+
+async function getCurrentUser() {
+    try {
+        const response = await fetch("/profile");
+
+        if (response.status === 401) {
+            window.location.replace("login.html");
+            return;
+        }
+
+        if (!response.ok) {
+            throw new Error("Unable to retrieve profile");
+        }
+
+        currentUser = await response.json();
+
+        await loadMedicines();
+        await loadDoseHistory();
+        await loadCaregivers();
+
+        go("Today");
+
+    } catch (error) {
+        console.error(error);
+        main.textContent = "Unable to load your profile. Please refresh.";
+    }
+}
+
+async function loadDoseHistory() {
+
+    const response = await fetch("/dose-history");
+
+    if (!response.ok) {
+        throw new Error("Unable to retrieve dose history");
+    }
+
+    const records = await response.json();
+
+    db.logs = {};
+
+    for (const record of records) {
+
+        const key = `${record.date}|${record.medicine_id}|${record.time}`;
+
+        const until = record.snoozed_until
+            ? new Date(record.snoozed_until).getTime()
+            : null;
+
+        if (
+            record.status === "Snoozed" &&
+            until &&
+            db.dismissedSnoozes?.[key] === until
+        ) {
+            continue;
+        }
+
+        db.logs[key] = {
+            name: record.name,
+            dose: record.dose,
+            status: record.status,
+            until: until
+        };
+    }
+
+    save();
+}
+
+async function loadMedicines() {
+
+    const response = await fetch("/medicines");
+
+    if (!response.ok) {
+        throw new Error("Unable to retrieve medicines");
+    }
+
+    const medicines = await response.json();
+
+    let stored = {};
+
+    try {
+        stored = JSON.parse(
+            localStorage.getItem("dosePlan_" + currentUser.id)
+        ) || {};
+    } catch {
+        stored = {};
+    }
+
+    db = {
+        ...stored,
+        meds: medicines.map(medicine => ({
+            ...medicine,
+            start: stored.meds?.find(
+                item => item.id === medicine.id
+            )?.start || today
+        })),
+        logs: stored.logs || {},
+        care: stored.care || "None"
+    };
+
+    save();
+}
+
+async function logoutUser() {
+    try {
+        const response = await fetch("/logout", {
+            method: "POST"
+        });
+
+        if (response.ok) {
+            currentUser = null;
+            window.location.replace("login.html");
+        } else {
+            tell("Unable to log out. Please try again.");
+        }
+
+    } catch (error) {
+        tell("Unable to connect to the server.");
+    }
+}
 // DosePlan — offline demonstration. All dates use local time.
 const $ = (s) => document.querySelector(s),
   main = $("main"),
@@ -30,61 +150,29 @@ let today = day(),
   weekly = true,
   draft,
   timer;
-const seed = {
-  meds: [
-    {
-      id: 1,
-      name: "Medicine A",
-      dose: "1 white tablet",
-      qty: 1,
-      form: "Tablet",
-      notes: "Take with water",
-      times: ["08:00", "20:00"],
-      freq: "Every day",
-      stock: 6,
-      start: today,
-      refill: day(date(today, -11)),
-    },
-    {
-      id: 2,
-      name: "Medicine B",
-      dose: "1 tablet",
-      qty: 1,
-      form: "Tablet",
-      notes: "After lunch",
-      times: ["13:00"],
-      freq: "Every day",
-      stock: 25,
-      start: today,
-    },
-  ],
-  logs: {
-    [today + "|1|08:00"]: {
-      status: "Taken",
-      amount: 1,
-      name: "Medicine A",
-      dose: "1 white tablet",
-    },
-  },
-  care: "Active",
+
+let db = {
+    meds: [],
+    logs: {},
+    care: "None"
 };
-let db = seed;
-try {
-  db = JSON.parse(localStorage.dosePlan || "null") || seed;
-} catch {}
 function tell(msg) {
   clearTimeout(timer);
   $("#notice").textContent = msg;
   timer = setTimeout(() => ($("#notice").textContent = ""), 3500);
 }
 function save() {
-  try {
-    localStorage.dosePlan = JSON.stringify(db);
-  } catch {
-    tell("Storage unavailable. Changes last only in this tab.");
-  }
+    if (!currentUser) return;
+
+    try {
+        localStorage.setItem(
+            "dosePlan_" + currentUser.id,
+            JSON.stringify(db)
+        );
+    } catch {
+        tell("Unable to save changes locally.");
+    }
 }
-save();
 const paths = {
   Today: "M3 10L12 3L21 10V21H15V14H9V21H3Z",
   Medicines: "M8 6H21M8 12H21M8 18H21M3 6H4M3 12H4M3 18H4",
@@ -200,8 +288,11 @@ function home() {
           ? "You’re off to a good start."
           : "Your plan for today.";
   return (
-    row(
-      `<div class="grow"><h1>Good ${h < 12 ? "morning" : h < 18 ? "afternoon" : "evening"}, Abena</h1><p>${pretty(today)}</p></div>`,
+        row(
+      `<div class="grow">
+        <h1>Good ${h < 12 ? "morning" : h < 18 ? "afternoon" : "evening"}, ${safe(currentUser.full_name.split(" ")[0])}</h1>
+        <p>${pretty(today)}</p>
+      </div>`,
       btn(icon("bell"), "alerts", "icon", "Notifications"),
     ) +
     `<section class="hero"><div class="grow"><strong>YOUR DAILY PLAN</strong><b class="big">${n} of ${list.length} doses taken</b><p>${msg}</p></div><div class="track"><div style="width:${(100 * n) / (list.length || 1)}%"></div></div></section>` +
@@ -331,70 +422,328 @@ function review(m) {
   );
 }
 // Caregiver demonstration runs entirely on this device.
+let caregivers = [];
+let invitations = [];
+let patients = [];
+
+async function updateCaregiver(id, action) {
+
+    try {
+
+        const response = await fetch(
+            `/caregivers/${id}/${action}`,
+            {
+                method: "PUT"
+            }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            tell(data.message);
+            return;
+        }
+
+        if (await loadCaregivers()) {
+            go("Caregiver");
+            tell(data.message);
+        }
+
+    } catch (error) {
+
+        console.error(error);
+        tell("Unable to update caregiver information.");
+
+    }
+
+}
+
+async function loadCaregivers() {
+
+    try {
+
+        const responses = await Promise.all([
+            fetch("/caregivers"),
+            fetch("/caregivers/invitations"),
+            fetch("/caregivers/patients")
+        ]);
+
+        if (responses.some(response => !response.ok)) {
+            throw new Error("Unable to retrieve caregiver information");
+        }
+
+        caregivers = await responses[0].json();
+        invitations = await responses[1].json();
+        patients = await responses[2].json();
+
+        return true;
+
+    } catch (error) {
+
+        console.error(error);
+        tell("Unable to load caregiver information.");
+        return false;
+
+    }
+}
 function care(manage) {
-  const pending = db.care === "Pending",
-    active = db.care === "Active";
-  return (
-    title(
-      manage ? "Manage caregiver" : "Caregiver",
-      manage
-        ? "Manage who can see your dose status."
-        : "Keep someone you trust in the loop.",
-    ) +
-    `<section class="hero">${row("<strong>" + (active ? "LINKED CAREGIVER" : "CAREGIVER") + "</strong>", badge(db.care, "Active"))}
- <b class="big">${pending ? "Invitation sent (demo)" : active ? "Family caregiver" : "No linked caregiver"}</b>
- <p>${pending ? "Waiting for " + safe(db.contact) + " to accept the invitation." : active ? "Can see your dose status and missed-dose alerts in this demo." : "Invite someone you trust."}</p></section>
- <h2>${active ? "What your caregiver can see" : "After they accept, they can see"}</h2>
- <div class="card">${[
-   ["check", "Dose status", "Taken, missed or skipped"],
-   ["bell", "Missed-dose alerts", "Shown in the shared plan"],
-   ["Medicines", "Medicine list", "Names and scheduled times"],
- ]
-   .map(([i, t, p]) =>
-     row(symbol(i), `<div class="grow"><b>${t}</b><p>${p}</p></div>`),
-   )
-   .join("")}</div>` +
-    note(
-      "Local demo. No invitation, alert or health information leaves this browser.",
-      "soft",
-      "shield",
-    ) +
-    (manage
-      ? btn("Invite caregiver", "invite") +
-        (active || pending
-          ? btn(
-              active ? "Remove access" : "Cancel invitation",
-              "unlink",
-              "secondary danger",
-            )
-          : "") +
-        btn("Back", "Caregiver")
-      : btn("Manage caregiver", "manage") +
-        (active
-          ? btn("View shared care plan", "shared")
-          : pending
-            ? btn("Simulate acceptance", "accept")
-            : btn("Invite caregiver", "invite", "primary")))
-  );
+
+    let content = title(
+        manage ? "Manage caregiver" : "Caregiver",
+        "Keep someone you trust in the loop."
+    );
+
+    if (caregivers.length === 0) {
+
+        content += `
+            <div class="soft">
+                <h3>No caregiver linked</h3>
+                <p>Invite someone you trust to monitor
+                your medication schedule.</p>
+            </div>
+        `;
+
+    } else {
+
+        caregivers.forEach(person => {
+
+            content += `
+                <div class="hero">
+
+                    <div class="row">
+                        <strong>CAREGIVER</strong>
+                        ${badge(person.status, "Active")}
+                    </div>
+
+                    <b class="big">${safe(person.email)}</b>
+
+                    <p>
+                        ${person.status === "Active"
+                            ? "Can view your medication schedule and dose status."
+                            : "Waiting for your caregiver to accept."}
+                    </p>
+
+                </div>
+            `;
+
+            if (manage) {
+
+                content += btn(
+                    person.status === "Active"
+                        ? "Remove caregiver"
+                        : "Cancel invitation",
+                    "removeCaregiver/" + person.id,
+                    "secondary danger"
+                );
+
+            }
+
+        });
+
+    }
+
+    if (invitations.length > 0) {
+
+        content += "<h2>Incoming invitations</h2>";
+
+        invitations.forEach(invitation => {
+
+            content += `
+                <div class="card">
+
+                    <h3>${safe(invitation.name)}</h3>
+
+                    <p>${safe(invitation.email)}</p>
+
+                    <p>Would like you to be their caregiver.</p>
+
+                    ${btn(
+                        "Accept",
+                        "acceptCaregiver/" + invitation.id,
+                        "primary"
+                    )}
+
+                    ${btn(
+                        "Decline",
+                        "declineCaregiver/" + invitation.id,
+                        "secondary danger"
+                    )}
+
+                </div>
+            `;
+
+        });
+
+    }
+
+    if (patients.length > 0) {
+
+        content += "<h2>People under your care</h2>";
+
+        patients.forEach(patient => {
+
+            content += btn(
+                safe(patient.name) + " — View care plan",
+                "patient/" + patient.id,
+                "secondary"
+            );
+
+        });
+
+    }
+
+    content += "<h2>What your caregiver can see</h2>";
+
+    content += `
+        <div class="card">
+
+            <div class="row">
+                ${symbol("check")}
+                <div class="grow">
+                    <b>Dose status</b>
+                    <p>Taken, missed, skipped or snoozed</p>
+                </div>
+            </div>
+
+            <div class="row">
+                ${symbol("Medicines")}
+                <div class="grow">
+                    <b>Medicine list</b>
+                    <p>Medicine names and scheduled times</p>
+                </div>
+            </div>
+
+        </div>
+    `;
+
+    content += note(
+        "Only an accepted caregiver can view your shared information.",
+        "soft",
+        "shield"
+    );
+
+    content += btn(
+        "Invite caregiver",
+        "invite",
+        "primary"
+    );
+
+    content += manage
+        ? btn("Back", "Caregiver")
+        : btn("Manage caregiver", "manage");
+
+    return content;
 }
 function invite() {
-  return (
-    head("Invite caregiver", "manage") +
-    `<p>Share dose status with someone you trust.</p><div class="mint"><h2>A little support, when you need it</h2>Your caregiver can see your dose status after accepting your invitation.</div>
- <form id="invite">${field("Email or phone number", "contact", "", 'required maxlength="100" placeholder="caregiver@example.com"')}
- ${note("Use a fictional contact. This replaces the current demo link. No message will be sent.", "soft") + submit("Send invitation (demo)") + btn("Not now", "manage")}</form>`
-  );
+
+    return (
+        head("Invite caregiver", "Caregiver") +
+
+        `<p>Share dose status with someone you trust.</p>
+
+        <div class="mint">
+            <h2>A little support, when you need it</h2>
+
+            <p>
+                Your caregiver can view your medication
+                schedule and dose status after accepting
+                your invitation.
+            </p>
+        </div>
+
+        <form id="invite">
+
+            ${field(
+                "Caregiver's email address",
+                "contact",
+                "",
+                'type="email" required placeholder="caregiver@example.com"'
+            )}
+
+            ${note(
+                "Your caregiver must have a registered DosePlan account.",
+                "soft"
+            )}
+
+            ${submit("Send invitation")}
+
+            ${btn("Not now", "Caregiver")}
+
+        </form>`
+    );
 }
+let patientPlan = null;
+
 function shared() {
-  const list = doses(),
-    miss = count(list, "Missed");
-  return (
-    title("Today’s care", pretty(today) + " · Mother’s plan") +
-    `<div class="hero"><strong>DOSE STATUS</strong><b class="big">${count(list, "Taken")} taken, ${miss} missed</b><p>Check in if your family member needs support.</p></div><h2>Today’s doses</h2>` +
-    list.map((x) => doseCard(x, true)).join("") +
-    btn("Call to check in", "call", "primary") +
-    btn("Back", "Caregiver")
-  );
+
+    if (!patientPlan) {
+        return btn("Back", "Caregiver");
+    }
+
+    const list = patientPlan.doses;
+
+    const taken = list.filter(
+        dose => dose.status === "Taken"
+    ).length;
+
+    const missed = list.filter(
+        dose => dose.status === "Missed"
+    ).length;
+
+    return (
+        title(
+            "Today’s care",
+            pretty(today) + " · " + safe(patientPlan.name)
+        ) +
+
+        `<div class="hero">
+
+            <strong>DOSE STATUS</strong>
+
+            <b class="big">
+                ${taken} taken, ${missed} missed
+            </b>
+
+   
+
+        </div>
+
+        <h2>Today’s doses</h2>` +
+
+        (list.length === 0
+            ? "<p>No medicines scheduled for today.</p>"
+            : list.map(dose => `
+
+                <div class="card">
+
+                    <div class="row">
+
+                        <div class="grow">
+                            <b>${safe(dose.name)}</b>
+                            <p>
+                                ${clock(dose.time)} · ${safe(dose.dose)}
+                            </p>
+                        </div>
+
+                        ${badge(
+                            safe(dose.status),
+                            dose.status === "Unrecorded"
+                                ? "soft"
+                                : safe(dose.status)
+                        )}
+
+                    </div>
+
+                </div>
+
+            `).join("")
+        ) +
+
+  
+
+        btn("Back", "Caregiver")
+
+    );
 }
 let screen = "Today",
   arg = "",
@@ -440,35 +789,77 @@ function checkpoint(message) {
     },
   };
 }
-function record(status) {
-  checkpoint("Dose marked " + status.toLowerCase() + ".");
-  const [d, id] = arg.split("|"),
-    m = med(id),
-    old = db.logs[arg];
-  let amount = 0;
-  if (old?.status === "Taken" && old.amount && old.version == m.version)
-    m.stock += old.amount;
-  if (status === "Taken" && d === today) {
-    amount = Math.min(m.qty, m.stock);
-    m.stock = +(m.stock - amount).toFixed(4);
-  }
-  db.logs[arg] = {
-    name: old?.name || m.name,
-    dose: old?.dose || m.dose,
-    notes: old?.notes ?? m.notes,
-    status,
-    amount,
-    version: m.version,
-    until: status === "Snoozed" ? Date.now() + 600000 : null,
-  };
-  db.last = arg;
-  save();
-  go(origin === "History" ? "History" : "Today");
-  tell(
-    status === "Snoozed"
-      ? "Reminder set. Keep this page open."
-      : "Dose recorded as " + status.toLowerCase() + ".",
-  );
+let recordingDose = false;
+
+async function record(status) {
+
+    if (recordingDose) return;
+
+    recordingDose = true;
+
+    const key = arg;
+    const [doseDate, medicineId, time] = key.split("|");
+
+    const medicine = med(medicineId);
+
+    try {
+
+        const response = await fetch("/dose-history", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                medicine_id: Number(medicineId),
+                date: doseDate,
+                time: time,
+                status: status
+            })
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            tell(data.message || "Unable to record dose.");
+            return;
+        }
+
+        medicine.stock = data.stock;
+
+        db.logs[key] = {
+            name: medicine.name,
+            dose: medicine.dose,
+            notes: medicine.notes,
+            status: data.status,
+            until: data.snoozed_until
+                ? new Date(data.snoozed_until).getTime()
+                : null
+        };
+
+        db.last = key;
+
+        undoChange = null;
+
+        save();
+
+        go(origin === "History" ? "History" : "Today");
+
+        if (status === "Snoozed") {
+            tell("Reminder set for 10 minutes.");
+        } else {
+            tell(data.message);
+        }
+
+    } catch (error) {
+
+        console.error(error);
+        tell("Unable to connect to the server.");
+
+    } finally {
+
+        recordingDose = false;
+
+    }
 }
 // Navigation, confirmation and form handling
 function ask(question, action, extra = "", label = "Confirm") {
@@ -494,7 +885,7 @@ function alerts() {
       .filter(low)
       .map((m) => btn(safe(m.name) + " · " + supply(m), "details/" + m.id))
       .join("") +
-    btn("Reset demo data", "reset")
+    btn("Log out", "logout", "secondary danger")
   );
 }
 function go(route) {
@@ -521,6 +912,12 @@ function go(route) {
     dose: () => reminder(a),
   };
   main.innerHTML = views[s]();
+  if (["Medicines", "History", "Caregiver"].includes(s)) {
+    main.insertAdjacentHTML(
+        "afterbegin",
+        btn(icon("back") + " Back", "Today", "back-button")
+    );
+}
   if (["Today", "History", "Medicines", "Caregiver"].includes(s)) {
     main.insertAdjacentHTML(
       "beforeend",
@@ -572,7 +969,7 @@ function readSchedule(data) {
   draft.qty = data.get("qty");
   draft.stock = data.get("stock");
 }
-document.addEventListener("click", (e) => {
+document.addEventListener("click", async (e) => {
   const route = e.target.closest("[data-to]")?.dataset.to;
   if (!route) return;
   const [s, a] = route.split("/");
@@ -586,6 +983,66 @@ document.addEventListener("click", (e) => {
     return tell("Last change undone.");
   }
   if (s === "close") return modal.close();
+  if (s === "patient") {
+
+    try {
+
+        const response = await fetch(
+            `/caregivers/patients/${a}`
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            tell(data.message);
+            return;
+        }
+
+        patientPlan = data;
+
+        go("shared");
+
+    } catch (error) {
+
+        console.error(error);
+        tell("Unable to load care plan.");
+
+    }
+
+    return;
+}
+  if (s === "acceptCaregiver") {
+
+    return ask(
+        "Accept this caregiver invitation?",
+        () => updateCaregiver(a, "accept")
+    );
+
+}
+
+if (s === "declineCaregiver") {
+
+    return ask(
+        "Decline this caregiver invitation?",
+        () => updateCaregiver(a, "decline")
+    );
+
+}
+
+if (s === "removeCaregiver") {
+
+    return ask(
+        "Remove this caregiver or cancel the invitation?",
+        () => updateCaregiver(a, "remove")
+    );
+
+}
+  if (s === "logout") {
+    return ask(
+        "Are you sure you want to log out?",
+        logoutUser
+    );
+}
   if (s === "call")
     return ask(
       "Call to check in",
@@ -637,18 +1094,81 @@ document.addEventListener("click", (e) => {
     go("schedule");
     return [...main.querySelectorAll("[type=time]")].at(-1).focus();
   }
-  if (s === "save") {
-    undoChange = null;
-    const existing = med(draft.id);
-    if (existing) {
-      if (existing.stock !== draft.stock) draft.version = Date.now();
-      Object.assign(existing, draft);
-    } else db.meds.push({ ...draft, id: Date.now(), start: today });
-    draft = null;
-    save();
-    go("Medicines");
-    return tell("Medicine saved.");
-  }
+if (s === "save") {
+
+    const button = e.target.closest("button");
+
+    button.disabled = true;
+    button.textContent = "Saving...";
+
+    const isEditing = Boolean(draft.id);
+
+    const url = isEditing
+        ? `/medicines/${draft.id}`
+        : "/medicines";
+
+    const method = isEditing ? "PUT" : "POST";
+
+    try {
+
+        const response = await fetch(url, {
+            method: method,
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify(draft)
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            tell(data.message || "Unable to save medicine.");
+            return;
+        }
+
+        undoChange = null;
+
+        if (isEditing) {
+
+            const existing = med(draft.id);
+
+            if (existing.stock !== draft.stock) {
+                draft.version = Date.now();
+            }
+
+            Object.assign(existing, draft);
+
+        } else {
+
+            db.meds.push({
+                ...draft,
+                id: data.id,
+                start: today
+            });
+
+        }
+
+        draft = null;
+
+        save();
+        go("Medicines");
+
+        tell(data.message);
+
+    } catch (error) {
+
+        console.error(error);
+        tell("Unable to connect to the server.");
+
+    } finally {
+
+        button.disabled = false;
+        button.textContent = "Save medicine";
+
+    }
+
+    return;
+}
   if (["Taken", "Skipped", "Missed", "Snoozed"].includes(s)) {
     if (s === "Snoozed") return record(s);
     return ask(
@@ -680,7 +1200,7 @@ function invalid(input, msg) {
   input.setCustomValidity(msg);
   input.reportValidity();
 }
-main.onsubmit = (e) => {
+main.onsubmit = async (e) => {
   e.preventDefault();
   const f = e.target,
     data = new FormData(f),
@@ -724,34 +1244,109 @@ main.onsubmit = (e) => {
     draft.qty = +v.qty;
     go("review");
   } else if (f.id === "refill") {
-    checkpoint("Stock updated.");
-    Object.assign(med(arg), {
-      stock: +v.stock,
-      refill: today,
-      version: Date.now(),
-    });
-    save();
-    go("updated/" + arg);
-    tell("Stock updated.");
-  } else if (f.id === "invite") {
-    const contact = v.contact.trim();
-    if (
-      !/^[^ @]+@[^ @]+[.][^ @]+$/.test(contact) &&
-      !/^\+?[0-9]{7,15}$/.test(contact.replaceAll(" ", ""))
-    )
-      return invalid(
-        f.elements.contact,
-        "Enter an email address or 7 to 15 phone digits.",
-      );
-    db.contact = contact;
-    db.care = "Pending";
-    save();
-    go("Caregiver");
+
+    const medicineId = arg;
+    const button = f.querySelector('button[type="submit"], button.primary');
+
+    button.disabled = true;
+    button.textContent = "Updating...";
+
+    try {
+
+        const response = await fetch(
+            `/medicines/${medicineId}/refill`,
+            {
+                method: "PUT",
+                headers: {
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({
+                    stock: Number(v.stock)
+                })
+            }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            tell(data.message || "Unable to update stock.");
+            return;
+        }
+
+        undoChange = null;
+
+        Object.assign(med(medicineId), {
+            stock: data.stock,
+            refill: data.refill,
+            version: Date.now()
+        });
+
+        save();
+        go("updated/" + medicineId);
+        tell(data.message);
+
+    } catch (error) {
+
+        console.error(error);
+        tell("Unable to connect to the server.");
+
+    } finally {
+
+        button.disabled = false;
+        button.textContent = "Update stock";
+
+    }
+
+      } else if (f.id === "invite") {
+
+    const email = v.contact.trim();
+
+    const button = f.querySelector(".primary");
+
+    button.disabled = true;
+    button.textContent = "Sending...";
+
+    try {
+
+        const response = await fetch("/caregivers/invite", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                email: email
+            })
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            tell(data.message);
+            return;
+        }
+
+        if (await loadCaregivers()) {
+            go("Caregiver");
+            tell(data.message);
+        }
+
+    } catch (error) {
+
+        console.error(error);
+        tell("Unable to connect to the server.");
+
+    } finally {
+
+        button.disabled = false;
+        button.textContent = "Send invitation";
+
+    }
+
   }
 };
-go("Today");
+getCurrentUser();
 function checkReminders() {
-  if (modal.open || document.hidden) return;
+  if (!currentUser || modal.open || document.hidden) return;
   if (today !== day()) {
     today = selected = day();
     undoChange = null;
@@ -777,7 +1372,12 @@ function checkReminders() {
   db.notified[due.k] = true;
   if (due.until) {
     undoChange = null;
+
+    db.dismissedSnoozes ??= {};
+    db.dismissedSnoozes[due.k] = due.until;
+
     delete db.logs[due.k];
+    
     if (["Today", "History", "shared", "alerts"].includes(screen)) go(screen);
   }
   save();

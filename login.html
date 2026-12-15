@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Login | DosePlan</title>
+    <link rel="stylesheet" href="style.css">
+    <script defer src="auth.js"></script>
+</head>
+
+<body class="auth-page">
+
+    <div class="auth-container">
+
+        <div class="auth-heading">
+            <h1>DosePlan</h1>
+            <p>Your daily medication companion</p>
+        </div>
+
+        <h2>Welcome back</h2>
+
+        <p>Log in to manage your medications.</p>
+
+        <form id="loginForm" method="post">
+
+            <label for="email">
+                Email address
+                <input
+                    type="email"
+                    id="email"
+                    name="email"
+                    placeholder="Enter your email"
+                    autocomplete="email"
+                    required>
+            </label>
+
+            <label for="password">
+                Password
+                <input
+                    type="password"
+                    id="password"
+                    name="password"
+                    placeholder="Enter your password"
+                    autocomplete="current-password"
+                    required>
+            </label>
+
+            <p id="loginMessage" role="alert"></p>
+
+            <button type="submit" class="primary">
+                Log in
+            </button>
+
+        </form>
+
+        <div class="auth-footer">
+            <p>Don't have an account?</p>
+            <a href="register.html">Create an account</a>
+        </div>
+
+    </div>
+
+</body>
+</html>
